@@ -1,0 +1,14 @@
+# macOS / editors
+.DS_Store
+*.swp
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# 本地评测与工作产物（不属于核心仓库）
+evals/
+herdr-swarm-workspace/

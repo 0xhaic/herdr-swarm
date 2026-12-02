@@ -1,0 +1,30 @@
+{
+  "place": "none",
+  "title": "Swarm Board",
+  "focusable": true,
+  "overlay": {
+    "width": 820,
+    "height": 680
+  },
+  "palette": [
+    {
+      "title": "Open Swarm Board",
+      "command": "mod.open",
+      "args": {
+        "name": "swarm-board"
+      },
+      "group": "Swarm",
+      "words": "swarm board graph overview members agents coordinator monitor"
+    },
+    {
+      "title": "Open Swarm Board in Tab",
+      "command": "tab.new",
+      "args": {
+        "name": "Swarm Board",
+        "mod": "swarm-board"
+      },
+      "group": "Swarm",
+      "words": "swarm board tab overview agents"
+    }
+  ]
+}
