@@ -4,7 +4,7 @@
 
 ## 核心能力
 
-- **角色隔离**：6 个 Herdr 模板（coordinator / worker / verifier / helper / monitor / narrator），全部以 `command: claude` 启动。
+- **角色隔离**：6 个 Herdr 模板（coordinator / worker / verifier / helper / monitor / narrator），其中 `swarm-monitor` 固定使用 `command: pi`，`swarm-verifier` 使用 `command: codex --no-daemon`，其余角色以 `command: claude` 启动。
 - **确定性协作引擎**：`scripts/swarmctl.py` 维护原子化 `board.jsonl`、`members.json`、`channels.json`、`plan.json` / `view.json`，负责 `@mention` 门铃、频道隔离、worktree 生命周期与 5 类停滞诊断。
 - **原生可视化**：`swarm-board` mod 提供 Board / Members / Graph / Overview 四个面板。
 
@@ -38,19 +38,19 @@ Skill 入口为 [SKILL.md](SKILL.md)，当用户提出「蜂群」「herdr-swarm
 
 `assets/templates/` 下的模板由 `scripts/install.sh` 复制到 `~/.config/herdr-core/templates/`，由 `swarmctl add` 按角色拉起。
 
-| 模板 | 角色 | 职责 | 建议工作区 |
-| --- | --- | --- | --- |
-| `swarm-coordinator.md` | Coordinator | 拆解任务、路由、判断结果、向用户汇报；不在主线写代码 | `inherit` |
-| `swarm-worker.md` | Worker / Author | 在指定 scope 内实现并提交到 `swarm/<id>/<member>` 分支 | `worktree` |
-| `swarm-verifier.md` | Verifier | 只读审查 diff、运行测试；缺陷直接回报作者，不代改代码 | `inherit` |
-| `swarm-helper.md` | Helper | 承担父 worker 的子任务，只向 `@<ADDED_BY>` 汇报 | 由父任务决定 |
-| `swarm-monitor.md` | Monitor | 每 3 分钟 tick，仅在确认全局停滞后发一条可操作告警 | `inherit` |
-| `swarm-narrator.md` | Narrator | 只读，维护 `view.json` / `prefs.md` / 可选 `view.html`，从不发帖 | `inherit` |
+| 模板 | 角色 | 命令 | 职责 | 建议工作区 |
+| --- | --- | --- | --- | --- |
+| `swarm-coordinator.md` | Coordinator | `claude` | 拆解任务、路由、判断结果、向用户汇报；不在主线写代码 | `inherit` |
+| `swarm-worker.md` | Worker / Author | `claude` | 在指定 scope 内实现并提交到 `swarm/<id>/<member>` 分支 | `worktree` |
+| `swarm-verifier.md` | Verifier | `codex --no-daemon` | 只读审查 diff、运行测试；缺陷直接回报作者，不代改代码 | `inherit` |
+| `swarm-helper.md` | Helper | `claude` | 承担父 worker 的子任务，只向 `@<ADDED_BY>` 汇报 | 由父任务决定 |
+| `swarm-monitor.md` | Monitor | `pi` | 每 3 分钟 tick，仅在确认全局停滞后发一条可操作告警 | `inherit` |
+| `swarm-narrator.md` | Narrator | `claude` | 只读，维护 `view.json` / `prefs.md` / 可选 `view.html`，从不发帖 | `inherit` |
 
 ## 前置要求
 
 - Herdr 的 `herdr-core`（提供 `hc` 命令）与 `herdr-app`
-- Claude Code CLI（`claude` 在 `PATH` 中）
+- Claude Code CLI（`claude`）、Pi Agent CLI（`pi`，用于 Monitor）与 Codex CLI（`codex`，用于 Verifier）在 `PATH` 中
 - Python 3.8+
 - git（并行作者使用 worktree 隔离）
 

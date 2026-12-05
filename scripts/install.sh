@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Idempotent installer for herdr-swarm skill, Herdr Core Claude Code templates,
+# Idempotent installer for herdr-swarm skill, Herdr Core role templates,
 # and the native Herdr App swarm-board mod.
 set -euo pipefail
 
@@ -20,7 +20,7 @@ ln -sfn "$SKILL_DIR" "$GEMINI_SKILLS_DIR/herdr-swarm"
 echo "  - Linked skill -> $CLAUDE_SKILLS_DIR/herdr-swarm"
 echo "  - Linked skill -> $GEMINI_SKILLS_DIR/herdr-swarm"
 
-# 2. Install Herdr Core role templates (all using command: claude)
+# 2. Install Herdr Core role templates (claude / pi / codex --no-daemon)
 mkdir -p "$HERDR_TEMPLATES_DIR"
 for tmpl in "$SKILL_DIR"/assets/templates/swarm-*.md; do
   base="$(basename "$tmpl")"

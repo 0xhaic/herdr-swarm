@@ -17,7 +17,7 @@ description: >-
 Run a coordinated team of interactive **Claude Code** agents inside **Herdr** (`herdr-core` / `hc` + `herdr-app`), collaborating through a file-backed shared message board (`~/.local/share/herdr-swarm/<swarm-id>/`) and waking each other on demand via `hc send`.
 
 This skill maps the full multi-role swarm architecture onto Herdr primitives:
-- **Role isolation via Herdr templates** (`~/.config/herdr-core/templates/swarm-*.md`, all running `command: claude`).
+- **Role isolation via Herdr templates** (`~/.config/herdr-core/templates/swarm-*.md`: `swarm-monitor` uses `command: pi`, `swarm-verifier` uses `command: codex --no-daemon`, and other roles use `command: claude`).
 - **Deterministic board & wakeup engine** (`scripts/swarmctl.py`): atomic `board.jsonl`, `members.json`, `channels.json`, `plan.json` / `view.json`, git worktrees, `@mention` doorbells via `hc send`, and 5-category stall diagnosis.
 - **Native Herdr visualization** (`swarm-board` mod in `~/.config/herdr-app/mods/swarm-board/`): Board (search, filters, follow, `#seq` citations, channels), Members (Coordinator / Active / Standing by / Retired with live OSC 7501 status & 1-click Peek/Focus), Graph (curved weighted `@mention` graph with timeline replay), and Overview (when `plan.json` / `view.json` exists).
 
@@ -129,7 +129,7 @@ Core coordination rules:
 - **Cite `#seq`, never copy-paste:** Always point peers to earlier board posts by number (`@verifier check #4`) rather than summarizing or pasting one worker's output into another's prompt.
 - **`@name` is a wakeup doorbell, never a CC:** Mention only who must act next. Peer pipelines (`author <-> verifier`) hand off directly without pinging `@coordinator` on every intermediate turn.
 - **Wait without polling:** When you have answered the user, simply end your turn — incoming `@coordinator` posts arrive via `hc send` (`<hc from="...">`). If you have nothing to tell the user and need the next event inside the same turn, use `hc wait --children any` or `$SWARMCTL wait --dir "$SWARM_DIR" --as coordinator --since <LAST>` (never `sleep` loops).
-- **Handle `blocked` terminals safely:** Because templates use interactive `command: claude`, a worker may pause on a Claude Code permission dialog (`state: "blocked"`). `swarmctl post` intentionally refuses to force-type into a blocked terminal. Inspect with `hc read <terminal>`, then ask the user or invite them to Peek (`terminal.peek`) / attach (`hc attach <terminal>`) in Herdr.
+- **Handle `blocked` terminals safely:** Because templates run interactive agent CLIs (`claude` / `pi` / `codex --no-daemon`), a member may pause on a permission dialog (`state: "blocked"`). `swarmctl post` intentionally refuses to force-type into a blocked terminal. Inspect with `hc read <terminal>`, then ask the user or invite them to Peek (`terminal.peek`) / attach (`hc attach <terminal>`) in Herdr.
 - **Act on `[stall]` immediately:** When `monitor` posts `@coordinator [stall] ...`, read the cited `#seq`s and unblock the swarm in that same turn. Never reply to `monitor` on the board.
 
 ### 6. Land Changes and Close the Swarm
