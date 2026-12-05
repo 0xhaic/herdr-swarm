@@ -49,7 +49,26 @@ cmd = args[0] if args else ""
 st = load_state()
 
 if cmd == "ls":
-    print(json.dumps(list(st["terminals"].values())))
+    omit_labels = os.environ.get("FAKE_HC_LS_OMIT_LABELS") == "1"
+    items = []
+    for t in st["terminals"].values():
+        if omit_labels:
+            t = {k: v for k, v in t.items() if k != "labels"}
+        items.append(t)
+    print(json.dumps(items))
+    sys.exit(0)
+
+if cmd == "get":
+    target = args[1]
+    for addr, term in st["terminals"].items():
+        if addr == target or term.get("name") == target:
+            print(json.dumps(term))
+            sys.exit(0)
+    print(json.dumps({"error": {"kind": "not_found", "message": target}}), file=sys.stderr)
+    sys.exit(3)
+
+if cmd == "read":
+    print(os.environ.get("FAKE_HC_SCREEN", "› Ask Codex to do anything"))
     sys.exit(0)
 
 if cmd == "run":
@@ -76,15 +95,16 @@ if cmd == "run":
             break
     addr = f"t{st['next_id']}"
     st["next_id"] += 1
+    not_started = os.environ.get("FAKE_HC_FIRST_NOT_STARTED") == "1"
     term = {
         "address": addr,
         "name": name or addr,
         "state": "live",
         "status": {"state": "idle"},
-        "turn": 1,
+        "turn": 0 if not_started else 1,
         "cwd": cwd,
         "labels": labels,
-        "first_message": {"sent": True, "started": True, "turn": 1},
+        "first_message": {"sent": True, "started": not not_started, "turn": 0 if not_started else 1},
     }
     st["terminals"][addr] = term
     save_state(st)
@@ -520,6 +540,68 @@ class SwarmCtlTests(unittest.TestCase):
         }
         res_ok = json.loads(self.run_ctl("view-set", "--dir", sdir, "--json", json.dumps(full_valid_view)).stdout)
         self.assertTrue(res_ok["ok"])
+
+    def test_monitor_ticker_args_and_labelless_hc_ls(self) -> None:
+        self.env["FAKE_HC_LS_OMIT_LABELS"] = "1"
+        init = json.loads(self.run_ctl("init", "--title", "Ticker test", "--repo", str(self.repo)).stdout)
+        sdir = init["swarm_dir"]
+        self.run_ctl("add", "--dir", sdir, "--name", "monitor", "--role", "monitor", "--brief", "Watch")
+
+        # Start ticker -> verify `--json` is before `--` (never appended to `_tick-loop`)
+        ms1 = json.loads(self.run_ctl("monitor-start", "--dir", sdir, "--as", "monitor", "--interval", "180").stdout)
+        self.assertTrue(ms1["ok"])
+        tick_addr = ms1["ticker_terminal"]
+
+        calls = [json.loads(l) for l in self.hc_log.read_text(encoding="utf-8").splitlines() if l.strip()]
+        tick_runs = [c for c in calls if c and c[0] == "run" and "_tick-loop" in c]
+        self.assertEqual(len(tick_runs), 1)
+        sep_idx = tick_runs[0].index("--")
+        self.assertIn("--json", tick_runs[0][:sep_idx])
+        self.assertNotIn("--json", tick_runs[0][sep_idx + 1:])
+
+        # Second monitor-start is idempotent even when `hc ls` omits labels
+        ms2 = json.loads(self.run_ctl("monitor-start", "--dir", sdir, "--as", "monitor", "--interval", "180").stdout)
+        self.assertTrue(ms2.get("already_running"))
+        self.assertEqual(ms2["ticker_terminal"], tick_addr)
+
+        # monitor-stop finds and stops the ticker even when `hc ls` omits labels
+        mstop = json.loads(self.run_ctl("monitor-stop", "--dir", sdir).stdout)
+        self.assertEqual(mstop["stopped"], [tick_addr])
+
+    def test_first_message_unstarted_recovery(self) -> None:
+        self.env["HERDR_SWARM_RETRY_DELAY_S"] = "0"
+        self.env["FAKE_HC_FIRST_NOT_STARTED"] = "1"
+        cfg_dir = self.root / "xdg-config"
+        tmpl_dir = cfg_dir / "herdr-core" / "templates"
+        tmpl_dir.mkdir(parents=True)
+        (tmpl_dir / "swarm-verifier.md").write_text(
+            "---\nname: swarm-verifier\ncommand: codex --no-daemon --approve-for-me\n---\nTEMPLATE BODY LINE\n",
+            encoding="utf-8",
+        )
+        self.env["XDG_CONFIG_HOME"] = str(cfg_dir)
+
+        init = json.loads(self.run_ctl("init", "--title", "Codex retry test", "--repo", str(self.repo)).stdout)
+        sdir = init["swarm_dir"]
+
+        # 1. Blank splash screen -> resends template body + context once
+        self.env["FAKE_HC_SCREEN"] = "› Ask Codex to do anything"
+        v1 = json.loads(
+            self.run_ctl("add", "--dir", sdir, "--name", "verifier", "--role", "verifier", "--brief", "Check diff").stdout
+        )["added"][0]
+        self.assertTrue(v1["first_message"].get("retried"))
+        self.assertTrue(v1["first_message"].get("started"))
+        sends = self.hc_sends()
+        self.assertEqual(len(sends), 1)
+        self.assertIn("TEMPLATE BODY LINE", sends[0][2])
+        self.assertIn("[HERDR-SWARM CONTEXT]", sends[0][2])
+
+        # 2. Context already visible on screen -> do NOT duplicate send
+        self.env["FAKE_HC_SCREEN"] = "[HERDR-SWARM CONTEXT]\nMEMBER: verifier-2"
+        v2 = json.loads(
+            self.run_ctl("add", "--dir", sdir, "--name", "verifier-2", "--role", "verifier", "--brief", "Check diff 2").stdout
+        )["added"][0]
+        self.assertFalse(v2["first_message"].get("retried", False))
+        self.assertEqual(len(self.hc_sends()), 1)
 
 
 if __name__ == "__main__":

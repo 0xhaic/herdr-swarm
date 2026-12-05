@@ -178,9 +178,14 @@ def run_cmd(
 
 
 def hc_json(args: Sequence[str], *, timeout: int = 90) -> Tuple[bool, Any, str]:
-    cmd = [hc_bin(), *args]
-    if "--json" not in cmd:
-        cmd.append("--json")
+    arg_list = list(args)
+    if "--" in arg_list:
+        sep_idx = arg_list.index("--")
+        if "--json" not in arg_list[:sep_idx]:
+            arg_list.insert(sep_idx, "--json")
+    elif "--json" not in arg_list:
+        arg_list.append("--json")
+    cmd = [hc_bin(), *arg_list]
     try:
         proc = run_cmd(cmd, timeout=timeout)
     except FileNotFoundError:
@@ -197,6 +202,75 @@ def hc_json(args: Sequence[str], *, timeout: int = 90) -> Tuple[bool, Any, str]:
         return True, json.loads(out), ""
     except json.JSONDecodeError:
         return True, out, ""
+
+
+def hc_read_screen(terminal_addr: str, *, timeout: int = 15) -> Tuple[bool, str]:
+    try:
+        proc = run_cmd([hc_bin(), "read", "--lines", "0", terminal_addr], timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False, ""
+    if proc.returncode != 0:
+        return False, ""
+    return True, proc.stdout
+
+
+def read_template_body(template: str) -> str:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    cfg_root = pathlib.Path(xdg).expanduser() if xdg else (pathlib.Path.home() / ".config")
+    tmpl_path = cfg_root / "herdr-core" / "templates" / f"{template}.md"
+    if not tmpl_path.is_file():
+        return ""
+    try:
+        text = tmpl_path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    if text.startswith("---\n") or text.startswith("---\r\n"):
+        parts = re.split(r"^---\s*$", text, maxsplit=2, flags=re.MULTILINE)
+        if len(parts) == 3:
+            return parts[2].strip()
+    return text.strip()
+
+
+def maybe_recover_unstarted_first_message(
+    terminal_addr: str,
+    template: str,
+    first_msg: str,
+    first_message_status: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Safely recover when a booting TUI drops the initial template prompt.
+
+    Verifies live OSC status (`hc get`) and visible screen (`hc read --lines 0`)
+    after a brief settle pause before resending, avoiding duplicate delivery.
+    """
+    delay_s = float(os.environ.get("HERDR_SWARM_RETRY_DELAY_S", "2.0"))
+    if delay_s > 0:
+        time.sleep(delay_s)
+
+    ok_get, term_detail, _ = hc_json(["get", terminal_addr], timeout=15)
+    if not ok_get or not isinstance(term_detail, dict):
+        return first_message_status
+    info = extract_hc_status(term_detail)
+    if info["hc_state"] != "live":
+        return first_message_status
+    if info["hc_status"] in {"working", "done", "blocked", "error"} or (info.get("turn") or 0) > 0:
+        return {**first_message_status, "started": True}
+
+    ok_read, screen_text = hc_read_screen(terminal_addr)
+    if not ok_read or "[HERDR-SWARM CONTEXT]" in screen_text:
+        return first_message_status
+
+    body = read_template_body(template)
+    combined = f"{body}\n\n{first_msg}" if body else first_msg
+    ok_send, send_res, err_send = hc_json(["send", terminal_addr, combined], timeout=30)
+    updated = dict(first_message_status)
+    updated["retried"] = True
+    if ok_send and isinstance(send_res, dict):
+        updated["started"] = bool(send_res.get("started", False))
+        if "turn" in send_res:
+            updated["turn"] = send_res["turn"]
+    elif not ok_send:
+        updated["retry_error"] = err_send
+    return updated
 
 
 def hc_live_terminals() -> Tuple[bool, Dict[str, Dict[str, Any]], str]:
@@ -921,6 +995,15 @@ def spawn_single_member(
         if ok and isinstance(res, dict):
             terminal_addr = res.get("address") or hc_name
             first_message_status = res.get("first_message")
+            if (
+                terminal_addr
+                and isinstance(first_message_status, dict)
+                and first_message_status.get("sent") is True
+                and first_message_status.get("started") is False
+            ):
+                first_message_status = maybe_recover_unstarted_first_message(
+                    terminal_addr, template, first_msg, first_message_status
+                )
         else:
             launch_error = err or "hc run failed"
 
@@ -1899,6 +1982,37 @@ def cmd_diagnose(args: argparse.Namespace) -> None:
     )
 
 
+def monitor_tick_name(meta: Dict[str, Any]) -> str:
+    short_swarm = re.sub(r"[^a-z0-9]", "", meta["id"].split("-")[-1].lower())[:6] or "sw"
+    return f"sw-{short_swarm}-tick"[:32]
+
+
+def find_live_tickers(meta: Dict[str, Any], live_map: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    tick_name = monitor_tick_name(meta)
+    matched: List[Dict[str, Any]] = []
+    seen = set()
+    for t in live_map.values():
+        addr = t.get("address")
+        if not addr or addr in seen or t.get("state") != "live":
+            continue
+        seen.add(addr)
+        labels = t.get("labels")
+        if isinstance(labels, dict) and labels:
+            if labels.get("swarm.id") == meta["id"] and labels.get("swarm.role") == "monitor-tick":
+                matched.append(t)
+            continue
+        if t.get("name") == tick_name:
+            # Real `hc ls` omits `labels`; verify via `hc get` when available to avoid short-id collisions
+            ok_get, detail, _ = hc_json(["get", addr], timeout=15)
+            if ok_get and isinstance(detail, dict) and isinstance(detail.get("labels"), dict):
+                dlabels = detail["labels"]
+                if dlabels.get("swarm.id") == meta["id"] and dlabels.get("swarm.role") == "monitor-tick":
+                    matched.append(t)
+            else:
+                matched.append(t)
+    return matched
+
+
 def cmd_monitor_start(args: argparse.Namespace) -> None:
     swarm_dir = resolve_swarm_dir(args.dir)
     meta = read_json(swarm_dir / "meta.json")
@@ -1912,23 +2026,18 @@ def cmd_monitor_start(args: argparse.Namespace) -> None:
 
     ok, live_map, _ = hc_live_terminals()
     if ok:
-        for t in live_map.values():
-            labels = t.get("labels") or {}
-            if (
-                t.get("state") == "live"
-                and labels.get("swarm.id") == meta["id"]
-                and labels.get("swarm.role") == "monitor-tick"
-            ):
-                print(json.dumps({"ok": True, "already_running": True, "ticker_terminal": t.get("address")}))
-                return
+        existing = find_live_tickers(meta, live_map)
+        if existing:
+            print(json.dumps({"ok": True, "already_running": True, "ticker_terminal": existing[0].get("address")}))
+            return
 
-    short_swarm = re.sub(r"[^a-z0-9]", "", meta["id"].split("-")[-1].lower())[:6] or "sw"
-    tick_name = f"sw-{short_swarm}-tick"[:32]
+    tick_name = monitor_tick_name(meta)
     script_path = pathlib.Path(__file__).resolve()
     ok_run, res, err = hc_json(
         [
             "run",
             "--bg",
+            "--json",
             "--no-notify",
             "--rm",
             "--name",
@@ -1966,21 +2075,13 @@ def cmd_monitor_stop(args: argparse.Namespace) -> None:
     ok, live_map, _ = hc_live_terminals()
     stopped = []
     if ok:
-        seen = set()
-        for t in live_map.values():
+        for t in find_live_tickers(meta, live_map):
             addr = t.get("address")
-            if not addr or addr in seen:
+            if not addr:
                 continue
-            seen.add(addr)
-            labels = t.get("labels") or {}
-            if (
-                t.get("state") == "live"
-                and labels.get("swarm.id") == meta["id"]
-                and labels.get("swarm.role") == "monitor-tick"
-            ):
-                hc_json(["kill", addr])
-                hc_json(["rm", addr])
-                stopped.append(addr)
+            hc_json(["kill", addr])
+            hc_json(["rm", addr])
+            stopped.append(addr)
     with swarm_lock(swarm_dir):
         ms = read_json(swarm_dir / "monitor_state.json", {}) or {}
         ms["dormant"] = True

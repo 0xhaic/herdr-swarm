@@ -20,7 +20,7 @@ ln -sfn "$SKILL_DIR" "$GEMINI_SKILLS_DIR/herdr-swarm"
 echo "  - Linked skill -> $CLAUDE_SKILLS_DIR/herdr-swarm"
 echo "  - Linked skill -> $GEMINI_SKILLS_DIR/herdr-swarm"
 
-# 2. Install Herdr Core role templates (claude / pi / codex --no-daemon)
+# 2. Install Herdr Core role templates (claude / codex --no-daemon --approve-for-me)
 mkdir -p "$HERDR_TEMPLATES_DIR"
 for tmpl in "$SKILL_DIR"/assets/templates/swarm-*.md; do
   base="$(basename "$tmpl")"
